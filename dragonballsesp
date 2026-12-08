@@ -1,16 +1,73 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
 
-local FOLDER_NAME = "DragonBallVisuals"
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
 local ESP_HIGHLIGHT_NAME = "DragonBallESP"
 local ESP_BILLBOARD_NAME = "DragonBallLabel"
+local GUI_NAME = "DragonBallRadarGui"
 
 local NOMES = {
 	"Ball1", "Ball2", "Ball3", "Ball4",
 	"Ball5", "Ball6", "Ball7"
 }
 
+local espAtivo = true
+local ultimaContagem = 0
+local objetosAtivos = {}
+
+-- Remove GUI antiga se reexecutar
+local antigo = playerGui:FindFirstChild(GUI_NAME)
+if antigo then
+	antigo:Destroy()
+end
+local antigoCore = CoreGui:FindFirstChild(GUI_NAME)
+if antigoCore then
+	antigoCore:Destroy()
+end
+
+local function notificar(tituloMsg, textoMsg)
+	pcall(function()
+		StarterGui:SetCore("SendNotification", {
+			Title = tituloMsg,
+			Text = textoMsg,
+			Duration = 4
+		})
+	end)
+end
+
+local function limparESP()
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc.Name == ESP_HIGHLIGHT_NAME or desc.Name == ESP_BILLBOARD_NAME then
+			desc:Destroy()
+		end
+	end
+	table.clear(objetosAtivos)
+end
+
+local function obterPosicao(obj)
+	if obj:IsA("BasePart") then
+		return obj.Position
+	elseif obj:IsA("Model") then
+		if obj.PrimaryPart then
+			return obj.PrimaryPart.Position
+		end
+		local part = obj:FindFirstChildWhichIsA("BasePart", true)
+		if part then
+			return part.Position
+		end
+	end
+	return nil
+end
+
 local function criarESP(obj, nome)
+	if not espAtivo then
+		return
+	end
+
 	if not obj:FindFirstChild(ESP_HIGHLIGHT_NAME) then
 		local highlight = Instance.new("Highlight")
 		highlight.Name = ESP_HIGHLIGHT_NAME
@@ -22,16 +79,18 @@ local function criarESP(obj, nome)
 		highlight.Parent = obj
 	end
 
-	if not obj:FindFirstChild(ESP_BILLBOARD_NAME) then
-		local gui = Instance.new("BillboardGui")
+	local gui = obj:FindFirstChild(ESP_BILLBOARD_NAME)
+	if not gui then
+		gui = Instance.new("BillboardGui")
 		gui.Name = ESP_BILLBOARD_NAME
 		gui.Adornee = obj
-		gui.Size = UDim2.fromOffset(130, 35)
-		gui.StudsOffset = Vector3.new(0, 2.5, 0)
+		gui.Size = UDim2.fromOffset(170, 42)
+		gui.StudsOffset = Vector3.new(0, 2.8, 0)
 		gui.AlwaysOnTop = true
 		gui.Parent = obj
 
 		local label = Instance.new("TextLabel")
+		label.Name = "TextoESP"
 		label.Size = UDim2.fromScale(1, 1)
 		label.BackgroundTransparency = 1
 		label.Text = "🐉 " .. nome
@@ -41,22 +100,213 @@ local function criarESP(obj, nome)
 		label.Font = Enum.Font.GothamBold
 		label.Parent = gui
 	end
+
+	objetosAtivos[nome] = obj
 end
 
-local function atualizar(folder)
-	for _, nome in ipairs(NOMES) do
-		local obj = folder:FindFirstChild(nome, true)
-		if obj and (obj:IsA("BasePart") or obj:IsA("Model")) then
-			criarESP(obj, nome)
+-- Cria a GUI principal
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = GUI_NAME
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(220, 128)
+frame.Position = UDim2.fromScale(0.03, 0.25)
+frame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 200, 0)
+stroke.Thickness = 1.5
+stroke.Parent = frame
+
+-- Botão minimizado ("Rz") que aparece quando fecha no "-"
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.fromOffset(44, 44)
+miniBtn.Position = frame.Position
+miniBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+miniBtn.Text = "Rz"
+miniBtn.TextColor3 = Color3.fromRGB(255, 220, 0)
+miniBtn.Font = Enum.Font.GothamBold
+miniBtn.TextSize = 18
+miniBtn.Visible = false
+miniBtn.Active = true
+miniBtn.Draggable = true
+miniBtn.Parent = screenGui
+
+local miniCorner = Instance.new("UICorner")
+miniCorner.CornerRadius = UDim.new(0, 10)
+miniCorner.Parent = miniBtn
+
+local miniStroke = Instance.new("UIStroke")
+miniStroke.Color = Color3.fromRGB(255, 200, 0)
+miniStroke.Thickness = 1.5
+miniStroke.Parent = miniBtn
+
+local titulo = Instance.new("TextLabel")
+titulo.Size = UDim2.new(1, -44, 0, 24)
+titulo.Position = UDim2.fromOffset(8, 6)
+titulo.BackgroundTransparency = 1
+titulo.Text = "🐉 Dragon Ball Radar"
+titulo.TextColor3 = Color3.fromRGB(255, 220, 0)
+titulo.Font = Enum.Font.GothamBold
+titulo.TextSize = 14
+titulo.TextXAlignment = Enum.TextXAlignment.Left
+titulo.Parent = frame
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(24, 22)
+minBtn.Position = UDim2.new(1, -30, 0, 6)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(255, 220, 0)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = frame
+
+local minBtnCorner = Instance.new("UICorner")
+minBtnCorner.CornerRadius = UDim.new(0, 6)
+minBtnCorner.Parent = minBtn
+
+-- Minimizar para "Rz"
+minBtn.MouseButton1Click:Connect(function()
+	miniBtn.Position = frame.Position
+	frame.Visible = false
+	miniBtn.Visible = true
+end)
+
+-- Reabrir ao clicar em "Rz"
+miniBtn.MouseButton1Click:Connect(function()
+	frame.Position = miniBtn.Position
+	miniBtn.Visible = false
+	frame.Visible = true
+end)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 20)
+statusLabel.Position = UDim2.fromOffset(8, 32)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Detectadas: 0 / 7"
+statusLabel.TextColor3 = Color3.fromRGB(235, 235, 235)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 13
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = frame
+
+local maisProximaLabel = Instance.new("TextLabel")
+maisProximaLabel.Size = UDim2.new(1, -16, 0, 20)
+maisProximaLabel.Position = UDim2.fromOffset(8, 52)
+maisProximaLabel.BackgroundTransparency = 1
+maisProximaLabel.Text = "Mais próxima: nenhuma"
+maisProximaLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
+maisProximaLabel.Font = Enum.Font.Gotham
+maisProximaLabel.TextSize = 12
+maisProximaLabel.TextXAlignment = Enum.TextXAlignment.Left
+maisProximaLabel.Parent = frame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -16, 0, 32)
+toggleBtn.Position = UDim2.fromOffset(8, 84)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 70)
+toggleBtn.Text = "ESP: LIGADO"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.Parent = frame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 7)
+btnCorner.Parent = toggleBtn
+
+toggleBtn.MouseButton1Click:Connect(function()
+	espAtivo = not espAtivo
+	if espAtivo then
+		toggleBtn.Text = "ESP: LIGADO"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 70)
+	else
+		toggleBtn.Text = "ESP: DESLIGADO"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
+		limparESP()
+	end
+end)
+
+local function atualizarTudo()
+	local encontrados = {}
+
+	local folder = Workspace:FindFirstChild("DragonBallVisuals")
+	if folder then
+		for _, nome in ipairs(NOMES) do
+			local obj = folder:FindFirstChild(nome, true)
+			if obj and (obj:IsA("BasePart") or obj:IsA("Model")) then
+				encontrados[nome] = obj
+			end
 		end
 	end
+
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES, desc.Name) then
+			if not encontrados[desc.Name] then
+				encontrados[desc.Name] = desc
+			end
+		end
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	local contagem = 0
+	local menorDist = math.huge
+	local nomeMaisProxima = nil
+
+	for _, nome in ipairs(NOMES) do
+		local obj = encontrados[nome]
+		if obj then
+			contagem += 1
+			criarESP(obj, nome)
+
+			local posObj = obterPosicao(obj)
+			if root and posObj then
+				local dist = math.floor((root.Position - posObj).Magnitude)
+				if dist < menorDist then
+					menorDist = dist
+					nomeMaisProxima = nome
+				end
+
+				local gui = obj:FindFirstChild(ESP_BILLBOARD_NAME)
+				local label = gui and gui:FindFirstChild("TextoESP")
+				if label then
+					label.Text = string.format("🐉 %s [%dm]", nome, dist)
+				end
+			end
+		end
+	end
+
+	statusLabel.Text = string.format("Detectadas: %d / 7", contagem)
+
+	if nomeMaisProxima and menorDist < math.huge then
+		maisProximaLabel.Text = string.format("Mais próxima: %s (%dm)", nomeMaisProxima, menorDist)
+	else
+		maisProximaLabel.Text = "Mais próxima: nenhuma"
+	end
+
+	if contagem > ultimaContagem then
+		notificar("🐉 Dragon Ball Radar", string.format("%d esfera(s) detectada(s) no mapa!", contagem))
+	end
+	ultimaContagem = contagem
 end
 
-local folder = Workspace:WaitForChild(FOLDER_NAME)
-atualizar(folder)
+atualizarTudo()
 
 task.spawn(function()
-	while task.wait(1) do
-		atualizar(folder)
+	while task.wait(0.5) do
+		atualizarTudo()
 	end
 end)
