@@ -23,7 +23,6 @@ local NOMES_BALLS = {
 	"Ball5", "Ball6", "Ball7"
 }
 
--- Configurações da seção separada de Auto Boss
 local NOME_BOSS_PADRAO = "FriezaBoss"
 local DISTANCIA_BOSS = 22
 local ALTURA_BOSS = 1
@@ -31,10 +30,7 @@ local ALTURA_BOSS = 1
 -- ==========================================
 -- ESTADO DO SCRIPT
 -- ==========================================
-local abaAtiva = "Radar" -- "Radar" ou "Boss"
-local minimizado = false
-
--- Estado Radar / Balls
+local abaAtiva = "Radar"
 local espAtivo = true
 local espCache = {}
 local objetoMaisProximoAtual = nil
@@ -42,21 +38,20 @@ local ultimaContagemBalls = 0
 local tempoRestante = CICLO_SEGUNDOS
 local tempoNoServidor = 0
 
--- Estado Auto Boss / Big Bang
 local nomeBossAlvo = NOME_BOSS_PADRAO
 local autoFriezaAtivo = false
 local autoBigBangAtivo = false
 local bossToken = 0
 local bigBangRemote = nil
 
--- Limpa GUI anterior se reexecutar
+-- Remove GUI antiga se reexecutar
 local antigo = playerGui:FindFirstChild(GUI_NAME)
 if antigo then antigo:Destroy() end
 local antigoCore = CoreGui:FindFirstChild(GUI_NAME)
 if antigoCore then antigoCore:Destroy() end
 
 -- ==========================================
--- FUNÇÕES UTILITÁRIAS E NOTIFICAÇÃO
+-- FUNÇÕES UTILITÁRIAS
 -- ==========================================
 local function formatarTempo(seg)
 	local s = math.max(0, math.floor(seg))
@@ -87,17 +82,6 @@ local function notificar(tituloMsg, textoMsg, comSom)
 			Duration = 5
 		})
 	end)
-end
-
-local function ehPersonagem(obj)
-	local atual = obj and obj.Parent
-	while atual and atual ~= Workspace do
-		if atual:FindFirstChildOfClass("Humanoid") then
-			return true
-		end
-		atual = atual.Parent
-	end
-	return false
 end
 
 local function obterPosicao(obj)
@@ -202,9 +186,10 @@ local function buscarEsferas()
 	local encontrados = {}
 	local folder = Workspace:FindFirstChild(FOLDER_BALLS)
 
+	-- Prioriza DragonBallVisuals (inclui esferas associadas ao Broly quando visíveis no mapa)
 	if folder then
 		for _, desc in ipairs(folder:GetDescendants()) do
-			if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES_BALLS, desc.Name) and not ehPersonagem(desc) then
+			if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES_BALLS, desc.Name) then
 				if not encontrados[desc.Name] and obterPosicao(desc) then
 					encontrados[desc.Name] = desc
 				end
@@ -212,8 +197,9 @@ local function buscarEsferas()
 		end
 	end
 
+	-- Fallback no Workspace
 	for _, desc in ipairs(Workspace:GetDescendants()) do
-		if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES_BALLS, desc.Name) and not ehPersonagem(desc) then
+		if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES_BALLS, desc.Name) then
 			if not encontrados[desc.Name] and obterPosicao(desc) then
 				encontrados[desc.Name] = desc
 			end
@@ -231,7 +217,7 @@ local function teleportarPara(obj)
 		root.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
 		notificar("🐉 TP", "Teleportado para " .. obj.Name .. "!", false)
 	else
-		notificar("🐉 TP", "Nenhuma esfera disponível no momento.", false)
+		notificar("🐉 TP", "Nenhuma esfera renderizada perto (<240m) para TP.", false)
 	end
 end
 
@@ -324,7 +310,7 @@ local function dispararBigBang(char, pos)
 end
 
 -- ==========================================
--- INTERFACE (GUI) ORGANIZADA EM 2 ABAS
+-- INTERFACE (GUI)
 -- ==========================================
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = GUI_NAME
@@ -332,7 +318,7 @@ screenGui.ResetOnSpawn = false
 screenGui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(252, 268)
+frame.Size = UDim2.fromOffset(254, 274)
 frame.Position = UDim2.fromScale(0.03, 0.20)
 frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
 frame.BorderSizePixel = 0
@@ -362,7 +348,6 @@ local miniStroke = Instance.new("UIStroke", miniBtn)
 miniStroke.Color = Color3.fromRGB(255, 200, 0)
 miniStroke.Thickness = 1.5
 
--- Cabeçalho
 local titulo = Instance.new("TextLabel")
 titulo.Size = UDim2.new(1, -40, 0, 24)
 titulo.Position = UDim2.fromOffset(8, 5)
@@ -385,7 +370,6 @@ minBtn.TextSize = 16
 minBtn.Parent = frame
 Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 6)
 
--- Seletor de Abas (Radar | Auto Boss)
 local tabRadarBtn = Instance.new("TextButton")
 tabRadarBtn.Size = UDim2.new(0.5, -10, 0, 24)
 tabRadarBtn.Position = UDim2.fromOffset(8, 32)
@@ -408,7 +392,7 @@ tabBossBtn.TextSize = 11
 tabBossBtn.Parent = frame
 Instance.new("UICorner", tabBossBtn).CornerRadius = UDim.new(0, 6)
 
--- Container Aba 1: Radar & Balls
+-- Aba 1: Radar & Balls
 local radarFrame = Instance.new("Frame")
 radarFrame.Size = UDim2.new(1, 0, 1, -60)
 radarFrame.Position = UDim2.fromOffset(0, 60)
@@ -453,7 +437,7 @@ local maisProximaLabel = Instance.new("TextLabel")
 maisProximaLabel.Size = UDim2.new(1, -16, 0, 18)
 maisProximaLabel.Position = UDim2.fromOffset(8, 56)
 maisProximaLabel.BackgroundTransparency = 1
-maisProximaLabel.Text = "Mais próxima: nenhuma"
+maisProximaLabel.Text = "Mais próxima: nenhuma (render ~240m)"
 maisProximaLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
 maisProximaLabel.Font = Enum.Font.Gotham
 maisProximaLabel.TextSize = 11
@@ -482,7 +466,6 @@ espToggleBtn.TextSize = 12
 espToggleBtn.Parent = radarFrame
 Instance.new("UICorner", espToggleBtn).CornerRadius = UDim.new(0, 6)
 
--- Ajustes do Timer
 local menos5Btn = Instance.new("TextButton")
 menos5Btn.Size = UDim2.new(0.25, -6, 0, 26)
 menos5Btn.Position = UDim2.fromOffset(8, 112)
@@ -545,14 +528,14 @@ local listaBallsLabel = Instance.new("TextLabel")
 listaBallsLabel.Size = UDim2.new(1, -16, 0, 20)
 listaBallsLabel.Position = UDim2.fromOffset(8, 174)
 listaBallsLabel.BackgroundTransparency = 1
-listaBallsLabel.Text = "Esferas: nenhuma"
+listaBallsLabel.Text = "Esferas: nenhuma (cheque Broly/ilhas)"
 listaBallsLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
 listaBallsLabel.Font = Enum.Font.Gotham
 listaBallsLabel.TextSize = 11
 listaBallsLabel.TextXAlignment = Enum.TextXAlignment.Left
 listaBallsLabel.Parent = radarFrame
 
--- Container Aba 2: Auto Boss (FriezaBoss + Auto Big Bang Attack)
+-- Aba 2: Auto Boss (FriezaBoss + Auto Big Bang Attack)
 local bossFrame = Instance.new("Frame")
 bossFrame.Size = UDim2.new(1, 0, 1, -60)
 bossFrame.Position = UDim2.fromOffset(0, 60)
@@ -611,4 +594,13 @@ local bossStatusLabel = Instance.new("TextLabel")
 bossStatusLabel.Size = UDim2.new(1, -16, 0, 22)
 bossStatusLabel.Position = UDim2.fromOffset(8, 134)
 bossStatusLabel.BackgroundTransparency = 1
-bossStatusLabel.Text 
+bossStatusLabel.Text = "Boss: aguardando..."
+bossStatusLabel.TextColor3 = Color3.fromRGB(200, 210, 230)
+bossStatusLabel.Font = Enum.Font.Gotham
+bossStatusLabel.TextSize = 11
+bossStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
+bossStatusLabel.Parent = bossFrame
+
+local skillStatusLabel = Instance.new("TextLabel")
+skillStatusLabel.Size = UDim2.new(1, -16, 0, 22)
+skillStatusLabel.Position = UDim2.fromOffse
