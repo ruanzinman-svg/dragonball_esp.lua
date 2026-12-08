@@ -1,69 +1,41 @@
 local Players = game:GetService("Players")
 local Workspace = game:GetService("Workspace")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
 local CoreGui = game:GetService("CoreGui")
 local StarterGui = game:GetService("StarterGui")
 local SoundService = game:GetService("SoundService")
-local TextChatService = game:GetService("TextChatService")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- ==========================================
--- CONFIGURAÇÕES
--- ==========================================
-local GUI_NAME = "DragonBallRadarGui"
 local ESP_HIGHLIGHT_NAME = "DragonBallESP"
 local ESP_BILLBOARD_NAME = "DragonBallLabel"
-local CICLO_SEGUNDOS = 3600
+local GUI_NAME = "DragonBallRadarGui"
+local CICLO_SEGUNDOS = 3600 -- 1 hora (60 minutos)
 
-local NOMES_BALLS = {
+local NOMES = {
 	"Ball1", "Ball2", "Ball3", "Ball4",
 	"Ball5", "Ball6", "Ball7"
 }
 
-local PALAVRAS_CHAT_SPAWN = {
-	"a dragon ball has appeared",
-	"dragon ball",
-	"dragonball",
-	"esfera",
-	"spawned",
-	"apareceu"
-}
-
-local NOME_BOSS_PADRAO = "FriezaBoss"
-local DISTANCIA_BOSS = 22
-local ALTURA_BOSS = 1
-
--- ==========================================
--- ESTADO
--- ==========================================
 local espAtivo = true
-local espCache = {}
+local ultimaContagem = 0
+local objetosAtivos = {}
 local objetoMaisProximoAtual = nil
-local ultimaContagemBalls = 0
 local tempoRestante = CICLO_SEGUNDOS
 local tempoNoServidor = 0
-local ultimoResetChat = 0
-
-local nomeBossAlvo = NOME_BOSS_PADRAO
-local autoFriezaAtivo = false
-local autoBigBangAtivo = false
-local bossToken = 0
-local bigBangRemote = nil
+local ultimaPosicaoPorNome = {}
+local emMovimentoPorNome = {}
 
 -- Remove GUI antiga se reexecutar
-pcall(function()
-	local antigo = playerGui:FindFirstChild(GUI_NAME)
-	if antigo then antigo:Destroy() end
-	local antigoCore = CoreGui:FindFirstChild(GUI_NAME)
-	if antigoCore then antigoCore:Destroy() end
-end)
+local antigo = playerGui:FindFirstChild(GUI_NAME)
+if antigo then
+	antigo:Destroy()
+end
+local antigoCore = CoreGui:FindFirstChild(GUI_NAME)
+if antigoCore then
+	antigoCore:Destroy()
+end
 
--- ==========================================
--- UTILITÁRIOS
--- ==========================================
 local function formatarTempo(seg)
 	local s = math.max(0, math.floor(seg))
 	local mins = math.floor(s / 60)
@@ -79,13 +51,15 @@ local function tocarAlerta()
 		som.Parent = SoundService
 		som:Play()
 		task.delay(3, function()
-			pcall(function() som:Destroy() end)
+			som:Destroy()
 		end)
 	end)
 end
 
 local function notificar(tituloMsg, textoMsg, comSom)
-	if comSom then tocarAlerta() end
+	if comSom then
+		tocarAlerta()
+	end
 	pcall(function()
 		StarterGui:SetCore("SendNotification", {
 			Title = tituloMsg,
@@ -93,6 +67,15 @@ local function notificar(tituloMsg, textoMsg, comSom)
 			Duration = 5
 		})
 	end)
+end
+
+local function limparESP()
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if desc.Name == ESP_HIGHLIGHT_NAME or desc.Name == ESP_BILLBOARD_NAME then
+			desc:Destroy()
+		end
+	end
+	table.clear(objetosAtivos)
 end
 
 local function obterPosicao(obj)
@@ -113,257 +96,89 @@ local function obterPosicao(obj)
 	return nil
 end
 
--- ==========================================
--- ESP E DETECÇÃO DAS ESFERAS
--- ==========================================
-local function removerESPDe(chave)
-	local entrada = espCache[chave]
-	if entrada then
-		pcall(function()
-			if entrada.highlight then entrada.highlight:Destroy() end
-			if entrada.gui then entrada.gui:Destroy() end
-		end)
-		espCache[chave] = nil
+local function teleportarPara(obj)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local pos = obterPosicao(obj)
+
+	if root and pos then
+		root.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+		notificar("🐉 TP", "Teleportado para " .. obj.Name .. "!", false)
+	else
+		notificar("🐉 TP", "Nenhuma esfera disponível para TP agora.", false)
 	end
 end
 
-local function limparTodoESP()
-	for chave in pairs(espCache) do
-		removerESPDe(chave)
-	end
-	pcall(function()
-		for _, desc in ipairs(Workspace:GetDescendants()) do
-			if desc.Name == ESP_HIGHLIGHT_NAME or desc.Name == ESP_BILLBOARD_NAME then
-				desc:Destroy()
-			end
-		end
-	end)
-end
-
-local function garantirESP(chave, nomeExibicao, obj, ehMaisProxima)
+local function criarESP(obj, nome)
 	if not espAtivo then
-		removerESPDe(chave)
-		return nil
+		return
 	end
 
-	local entrada = espCache[chave]
-	local precisaCriar = (not entrada)
-		or (entrada.obj ~= obj)
-		or (not entrada.highlight or not entrada.highlight.Parent)
-		or (not entrada.gui or not entrada.gui.Parent)
-
-	if precisaCriar then
-		removerESPDe(chave)
-		local ok, novaEntrada = pcall(function()
-			local highlight = Instance.new("Highlight")
-			highlight.Name = ESP_HIGHLIGHT_NAME
-			highlight.Adornee = obj
-			highlight.FillColor = Color3.fromRGB(255, 215, 0)
-			highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
-			highlight.FillTransparency = 0.35
-			highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-			highlight.Parent = obj
-
-			local gui = Instance.new("BillboardGui")
-			gui.Name = ESP_BILLBOARD_NAME
-			gui.Adornee = obj
-			gui.Size = UDim2.fromOffset(185, 44)
-			gui.StudsOffset = Vector3.new(0, 3, 0)
-			gui.AlwaysOnTop = true
-			gui.Parent = obj
-
-			local label = Instance.new("TextLabel")
-			label.Name = "TextoESP"
-			label.Size = UDim2.fromScale(1, 1)
-			label.BackgroundTransparency = 1
-			label.Text = "🐉 " .. nomeExibicao
-			label.TextColor3 = Color3.fromRGB(255, 220, 0)
-			label.TextStrokeTransparency = 0
-			label.TextScaled = true
-			label.Font = Enum.Font.GothamBold
-			label.Parent = gui
-
-			return {
-				obj = obj,
-				highlight = highlight,
-				gui = gui,
-				label = label
-			}
-		end)
-		if ok then
-			entrada = novaEntrada
-			espCache[chave] = entrada
-		end
+	if not obj:FindFirstChild(ESP_HIGHLIGHT_NAME) then
+		local highlight = Instance.new("Highlight")
+		highlight.Name = ESP_HIGHLIGHT_NAME
+		highlight.Adornee = obj
+		highlight.FillColor = Color3.fromRGB(255, 215, 0)
+		highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+		highlight.FillTransparency = 0.35
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.Parent = obj
 	end
 
-	if entrada then
-		pcall(function()
-			if entrada.highlight then
-				entrada.highlight.FillColor = ehMaisProxima and Color3.fromRGB(60, 235, 120) or Color3.fromRGB(255, 215, 0)
-			end
-			if entrada.label then
-				entrada.label.TextColor3 = ehMaisProxima and Color3.fromRGB(110, 255, 150) or Color3.fromRGB(255, 220, 0)
-			end
-		end)
+	local gui = obj:FindFirstChild(ESP_BILLBOARD_NAME)
+	if not gui then
+		gui = Instance.new("BillboardGui")
+		gui.Name = ESP_BILLBOARD_NAME
+		gui.Adornee = obj
+		gui.Size = UDim2.fromOffset(180, 44)
+		gui.StudsOffset = Vector3.new(0, 2.8, 0)
+		gui.AlwaysOnTop = true
+		gui.Parent = obj
+
+		local label = Instance.new("TextLabel")
+		label.Name = "TextoESP"
+		label.Size = UDim2.fromScale(1, 1)
+		label.BackgroundTransparency = 1
+		label.Text = "🐉 " .. nome
+		label.TextColor3 = Color3.fromRGB(255, 220, 0)
+		label.TextStrokeTransparency = 0
+		label.TextScaled = true
+		label.Font = Enum.Font.GothamBold
+		label.Parent = gui
 	end
 
-	return entrada
+	objetosAtivos[nome] = obj
 end
 
-local function ehNomeDeEsfera(nome)
-	if not nome then return false end
-	if table.find(NOMES_BALLS, nome) then
-		return true
-	end
-	local l = string.lower(nome)
-	if string.match(l, "^ball%d+$") or string.find(l, "dragonball", 1, true) or string.find(l, "dragon ball", 1, true) then
-		return true
-	end
-	return false
-end
-
-local function buscarEsferas()
-	local encontrados = {} -- [chaveUnica] = { obj = ..., nome = ... }
-
-	local function adicionarSeValido(desc)
-		if not (desc:IsA("BasePart") or desc:IsA("Model")) then return end
-		if not ehNomeDeEsfera(desc.Name) then return end
-		if not obterPosicao(desc) then return end
-		local chave = desc:GetDebugId()
-		if not encontrados[chave] then
-			encontrados[chave] = { obj = desc, nome = desc.Name }
-		end
-	end
-
-	pcall(function()
-		local folder = Workspace:FindFirstChild("DragonBallVisuals")
-		if folder then
-			for _, desc in ipairs(folder:GetDescendants()) do
-				adicionarSeValido(desc)
-			end
-		end
-	end)
-
-	pcall(function()
-		for _, desc in ipairs(Workspace:GetDescendants()) do
-			adicionarSeValido(desc)
-		end
-	end)
-
-	return encontrados
-end
-
--- ==========================================
--- AUTO FRIEZA BOSS & AUTO BIG BANG
--- ==========================================
-local function encontrarBigBangRemote()
-	local rem = nil
-	pcall(function()
-		local systemFolder = ReplicatedStorage:FindFirstChild("System")
-		local skillsFolder = systemFolder and systemFolder:FindFirstChild("PlayerSkills")
-		if not skillsFolder then return end
-
-		local nomesDiretos = { "BigBangAttack", "BigBang", "Big_Bang_Attack", "BigBangBlast" }
-		for _, nome in ipairs(nomesDiretos) do
-			local candidate = skillsFolder:FindFirstChild(nome)
-			if candidate and candidate:IsA("RemoteEvent") then
-				rem = candidate
-				return
-			end
-		end
-
-		for _, desc in ipairs(skillsFolder:GetDescendants()) do
-			if desc:IsA("RemoteEvent") and string.find(string.lower(desc.Name), "bigbang", 1, true) then
-				rem = desc
-				return
-			end
-		end
-	end)
-	return rem
-end
-
-bigBangRemote = encontrarBigBangRemote()
-
-local function encontrarBoss(nomeBusca)
-	local encontrado = nil
-	pcall(function()
-		local worldFolder = Workspace:FindFirstChild("World")
-		local direto = (worldFolder and worldFolder:FindFirstChild(nomeBusca, true)) or Workspace:FindFirstChild(nomeBusca, true)
-		if direto and direto:IsA("Model") then
-			local hum = direto:FindFirstChildOfClass("Humanoid")
-			if not hum or hum.Health > 0 then
-				encontrado = direto
-				return
-			end
-		end
-
-		local alvoLower = string.lower(nomeBusca)
-		for _, desc in ipairs(Workspace:GetDescendants()) do
-			if desc:IsA("Model") and desc ~= player.Character then
-				local hum = desc:FindFirstChildOfClass("Humanoid")
-				if hum and hum.Health > 0 and string.find(string.lower(desc.Name), alvoLower, 1, true) then
-					encontrado = desc
-					return
-				end
-			end
-		end
-	end)
-	return encontrado
-end
-
-local function obterRootBoss(bossObj)
-	if not bossObj then return nil end
-	if bossObj:IsA("Model") then
-		return bossObj:FindFirstChild("HumanoidRootPart")
-			or bossObj.PrimaryPart
-			or bossObj:FindFirstChildWhichIsA("BasePart", true)
-	elseif bossObj:IsA("BasePart") then
-		return bossObj
-	end
-	return nil
-end
-
-local function dispararBigBang(char, pos)
-	if not bigBangRemote then
-		bigBangRemote = encontrarBigBangRemote()
-	end
-	if not bigBangRemote or not char or not pos then
-		return false
-	end
-
-	pcall(function() bigBangRemote:FireServer("Cast", char, pos) end)
-	task.wait(0.05)
-	pcall(function() bigBangRemote:FireServer("Aim", char, pos) end)
-	return true
-end
-
--- ==========================================
--- INTERFACE (GUI)
--- ==========================================
+-- Cria a GUI principal
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = GUI_NAME
 screenGui.ResetOnSpawn = false
-screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
 local frame = Instance.new("Frame")
-frame.Size = UDim2.fromOffset(256, 278)
-frame.Position = UDim2.fromScale(0.03, 0.20)
-frame.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+frame.Size = UDim2.fromOffset(236, 222)
+frame.Position = UDim2.fromScale(0.03, 0.22)
+frame.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 frame.BorderSizePixel = 0
 frame.Active = true
 frame.Draggable = true
 frame.Parent = screenGui
 
-Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
-local stroke = Instance.new("UIStroke", frame)
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = frame
+
+local stroke = Instance.new("UIStroke")
 stroke.Color = Color3.fromRGB(255, 200, 0)
 stroke.Thickness = 1.5
+stroke.Parent = frame
 
+-- Botão minimizado ("Rz")
 local miniBtn = Instance.new("TextButton")
 miniBtn.Size = UDim2.fromOffset(44, 44)
 miniBtn.Position = frame.Position
-miniBtn.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+miniBtn.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 miniBtn.Text = "Rz"
 miniBtn.TextColor3 = Color3.fromRGB(255, 220, 0)
 miniBtn.Font = Enum.Font.GothamBold
@@ -372,253 +187,308 @@ miniBtn.Visible = false
 miniBtn.Active = true
 miniBtn.Draggable = true
 miniBtn.Parent = screenGui
-Instance.new("UICorner", miniBtn).CornerRadius = UDim.new(0, 10)
-local miniStroke = Instance.new("UIStroke", miniBtn)
+
+local miniCorner = Instance.new("UICorner")
+miniCorner.CornerRadius = UDim.new(0, 10)
+miniCorner.Parent = miniBtn
+
+local miniStroke = Instance.new("UIStroke")
 miniStroke.Color = Color3.fromRGB(255, 200, 0)
 miniStroke.Thickness = 1.5
+miniStroke.Parent = miniBtn
 
 local titulo = Instance.new("TextLabel")
-titulo.Size = UDim2.new(1, -40, 0, 24)
-titulo.Position = UDim2.fromOffset(8, 5)
+titulo.Size = UDim2.new(1, -44, 0, 24)
+titulo.Position = UDim2.fromOffset(8, 6)
 titulo.BackgroundTransparency = 1
-titulo.Text = "🐉 Radar & Auto Boss"
+titulo.Text = "🐉 Dragon Ball Radar"
 titulo.TextColor3 = Color3.fromRGB(255, 220, 0)
 titulo.Font = Enum.Font.GothamBold
-titulo.TextSize = 13
+titulo.TextSize = 14
 titulo.TextXAlignment = Enum.TextXAlignment.Left
 titulo.Parent = frame
 
-local btnMinimizar = Instance.new("TextButton")
-btnMinimizar.Size = UDim2.fromOffset(24, 22)
-btnMinimizar.Position = UDim2.new(1, -30, 0, 6)
-btnMinimizar.BackgroundColor3 = Color3.fromRGB(45, 45, 54)
-btnMinimizar.Text = "-"
-btnMinimizar.TextColor3 = Color3.fromRGB(255, 220, 0)
-btnMinimizar.Font = Enum.Font.GothamBold
-btnMinimizar.TextSize = 16
-btnMinimizar.Parent = frame
-Instance.new("UICorner", btnMinimizar).CornerRadius = UDim.new(0, 6)
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(24, 22)
+minBtn.Position = UDim2.new(1, -30, 0, 6)
+minBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 52)
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.fromRGB(255, 220, 0)
+minBtn.Font = Enum.Font.GothamBold
+minBtn.TextSize = 16
+minBtn.Parent = frame
 
-local tabRadarBtn = Instance.new("TextButton")
-tabRadarBtn.Size = UDim2.new(0.5, -10, 0, 24)
-tabRadarBtn.Position = UDim2.fromOffset(8, 32)
-tabRadarBtn.BackgroundColor3 = Color3.fromRGB(210, 145, 20)
-tabRadarBtn.Text = "🐉 Radar & Balls"
-tabRadarBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
-tabRadarBtn.Font = Enum.Font.GothamBold
-tabRadarBtn.TextSize = 11
-tabRadarBtn.Parent = frame
-Instance.new("UICorner", tabRadarBtn).CornerRadius = UDim.new(0, 6)
+local minBtnCorner = Instance.new("UICorner")
+minBtnCorner.CornerRadius = UDim.new(0, 6)
+minBtnCorner.Parent = minBtn
 
-local tabBossBtn = Instance.new("TextButton")
-tabBossBtn.Size = UDim2.new(0.5, -10, 0, 24)
-tabBossBtn.Position = UDim2.new(0.5, 2, 0, 32)
-tabBossBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
-tabBossBtn.Text = "💥 Auto Boss"
-tabBossBtn.TextColor3 = Color3.fromRGB(220, 220, 230)
-tabBossBtn.Font = Enum.Font.GothamBold
-tabBossBtn.TextSize = 11
-tabBossBtn.Parent = frame
-Instance.new("UICorner", tabBossBtn).CornerRadius = UDim.new(0, 6)
+minBtn.MouseButton1Click:Connect(function()
+	miniBtn.Position = frame.Position
+	frame.Visible = false
+	miniBtn.Visible = true
+end)
 
--- Aba 1: Radar & Balls
-local radarFrame = Instance.new("Frame")
-radarFrame.Size = UDim2.new(1, 0, 1, -60)
-radarFrame.Position = UDim2.fromOffset(0, 60)
-radarFrame.BackgroundTransparency = 1
-radarFrame.Visible = true
-radarFrame.Parent = frame
+miniBtn.MouseButton1Click:Connect(function()
+	frame.Position = miniBtn.Position
+	miniBtn.Visible = false
+	frame.Visible = true
+end)
 
 local timerLabel = Instance.new("TextLabel")
-timerLabel.Size = UDim2.new(1, -16, 0, 18)
-timerLabel.Position = UDim2.fromOffset(8, 0)
+timerLabel.Size = UDim2.new(1, -16, 0, 20)
+timerLabel.Position = UDim2.fromOffset(8, 30)
 timerLabel.BackgroundTransparency = 1
 timerLabel.Text = "⏱️ Próxima esfera: 60:00"
 timerLabel.TextColor3 = Color3.fromRGB(255, 210, 90)
 timerLabel.Font = Enum.Font.GothamBold
-timerLabel.TextSize = 12
+timerLabel.TextSize = 13
 timerLabel.TextXAlignment = Enum.TextXAlignment.Left
-timerLabel.Parent = radarFrame
+timerLabel.Parent = frame
 
 local serverTimeLabel = Instance.new("TextLabel")
-serverTimeLabel.Size = UDim2.new(1, -16, 0, 16)
-serverTimeLabel.Position = UDim2.fromOffset(8, 18)
+serverTimeLabel.Size = UDim2.new(1, -16, 0, 18)
+serverTimeLabel.Position = UDim2.fromOffset(8, 49)
 serverTimeLabel.BackgroundTransparency = 1
 serverTimeLabel.Text = "🕒 Tempo no server: 00:00"
-serverTimeLabel.TextColor3 = Color3.fromRGB(170, 180, 195)
+serverTimeLabel.TextColor3 = Color3.fromRGB(175, 185, 200)
 serverTimeLabel.Font = Enum.Font.Gotham
 serverTimeLabel.TextSize = 11
 serverTimeLabel.TextXAlignment = Enum.TextXAlignment.Left
-serverTimeLabel.Parent = radarFrame
+serverTimeLabel.Parent = frame
 
-local presencaLabel = Instance.new("TextLabel")
-presencaLabel.Size = UDim2.new(1, -16, 0, 20)
-presencaLabel.Position = UDim2.fromOffset(8, 36)
-presencaLabel.BackgroundTransparency = 1
-presencaLabel.Text = "NO JOGO: VERIFICANDO..."
-presencaLabel.TextColor3 = Color3.fromRGB(255, 220, 0)
-presencaLabel.Font = Enum.Font.GothamBold
-presencaLabel.TextSize = 12
-presencaLabel.TextXAlignment = Enum.TextXAlignment.Left
-presencaLabel.Parent = radarFrame
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -16, 0, 20)
+statusLabel.Position = UDim2.fromOffset(8, 69)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Detectadas: 0 / 7"
+statusLabel.TextColor3 = Color3.fromRGB(235, 235, 235)
+statusLabel.Font = Enum.Font.GothamBold
+statusLabel.TextSize = 13
+statusLabel.TextXAlignment = Enum.TextXAlignment.Left
+statusLabel.Parent = frame
 
 local maisProximaLabel = Instance.new("TextLabel")
-maisProximaLabel.Size = UDim2.new(1, -16, 0, 18)
-maisProximaLabel.Position = UDim2.fromOffset(8, 56)
+maisProximaLabel.Size = UDim2.new(1, -16, 0, 20)
+maisProximaLabel.Position = UDim2.fromOffset(8, 89)
 maisProximaLabel.BackgroundTransparency = 1
 maisProximaLabel.Text = "Mais próxima: nenhuma"
 maisProximaLabel.TextColor3 = Color3.fromRGB(180, 220, 255)
 maisProximaLabel.Font = Enum.Font.Gotham
-maisProximaLabel.TextSize = 11
+maisProximaLabel.TextSize = 12
 maisProximaLabel.TextXAlignment = Enum.TextXAlignment.Left
-maisProximaLabel.Parent = radarFrame
+maisProximaLabel.Parent = frame
 
-local tpBallBtn = Instance.new("TextButton")
-tpBallBtn.Size = UDim2.new(0.42, -6, 0, 28)
-tpBallBtn.Position = UDim2.fromOffset(8, 78)
-tpBallBtn.BackgroundColor3 = Color3.fromRGB(210, 145, 20)
-tpBallBtn.Text = "⚡ TP"
-tpBallBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
-tpBallBtn.Font = Enum.Font.GothamBold
-tpBallBtn.TextSize = 12
-tpBallBtn.Parent = radarFrame
-Instance.new("UICorner", tpBallBtn).CornerRadius = UDim.new(0, 6)
+local tpBtn = Instance.new("TextButton")
+tpBtn.Size = UDim2.new(1, -16, 0, 30)
+tpBtn.Position = UDim2.fromOffset(8, 114)
+tpBtn.BackgroundColor3 = Color3.fromRGB(210, 145, 20)
+tpBtn.Text = "⚡ TP Mais Próxima"
+tpBtn.TextColor3 = Color3.fromRGB(20, 20, 20)
+tpBtn.Font = Enum.Font.GothamBold
+tpBtn.TextSize = 13
+tpBtn.Parent = frame
 
-local scanBtn = Instance.new("TextButton")
-scanBtn.Size = UDim2.new(0.24, -6, 0, 28)
-scanBtn.Position = UDim2.new(0.42, 2, 0, 78)
-scanBtn.BackgroundColor3 = Color3.fromRGB(52, 95, 165)
-scanBtn.Text = "🔍 Scan"
-scanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-scanBtn.Font = Enum.Font.GothamBold
-scanBtn.TextSize = 11
-scanBtn.Parent = radarFrame
-Instance.new("UICorner", scanBtn).CornerRadius = UDim.new(0, 6)
+local tpCorner = Instance.new("UICorner")
+tpCorner.CornerRadius = UDim.new(0, 7)
+tpCorner.Parent = tpBtn
 
-local espToggleBtn = Instance.new("TextButton")
-espToggleBtn.Size = UDim2.new(0.34, -6, 0, 28)
-espToggleBtn.Position = UDim2.new(0.66, 0, 0, 78)
-espToggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 70)
-espToggleBtn.Text = "ESP: ON"
-espToggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-espToggleBtn.Font = Enum.Font.GothamBold
-espToggleBtn.TextSize = 11
-espToggleBtn.Parent = radarFrame
-Instance.new("UICorner", espToggleBtn).CornerRadius = UDim.new(0, 6)
+tpBtn.MouseButton1Click:Connect(function()
+	teleportarPara(objetoMaisProximoAtual)
+end)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.46, -6, 0, 28)
+toggleBtn.Position = UDim2.fromOffset(8, 150)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 70)
+toggleBtn.Text = "ESP: ON"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 12
+toggleBtn.Parent = frame
+
+local btnCorner = Instance.new("UICorner")
+btnCorner.CornerRadius = UDim.new(0, 7)
+btnCorner.Parent = toggleBtn
 
 local menos5Btn = Instance.new("TextButton")
-menos5Btn.Size = UDim2.new(0.25, -6, 0, 26)
-menos5Btn.Position = UDim2.fromOffset(8, 112)
-menos5Btn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
+menos5Btn.Size = UDim2.new(0.24, -4, 0, 28)
+menos5Btn.Position = UDim2.new(0.46, 4, 0, 150)
+menos5Btn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
 menos5Btn.Text = "-5m"
 menos5Btn.TextColor3 = Color3.fromRGB(235, 235, 235)
 menos5Btn.Font = Enum.Font.GothamBold
-menos5Btn.TextSize = 11
-menos5Btn.Parent = radarFrame
-Instance.new("UICorner", menos5Btn).CornerRadius = UDim.new(0, 6)
+menos5Btn.TextSize = 12
+menos5Btn.Parent = frame
 
-local menos1Btn = Instance.new("TextButton")
-menos1Btn.Size = UDim2.new(0.25, -6, 0, 26)
-menos1Btn.Position = UDim2.new(0.25, 2, 0, 112)
-menos1Btn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
-menos1Btn.Text = "-1m"
-menos1Btn.TextColor3 = Color3.fromRGB(235, 235, 235)
-menos1Btn.Font = Enum.Font.GothamBold
-menos1Btn.TextSize = 11
-menos1Btn.Parent = radarFrame
-Instance.new("UICorner", menos1Btn).CornerRadius = UDim.new(0, 6)
+local menos5Corner = Instance.new("UICorner")
+menos5Corner.CornerRadius = UDim.new(0, 7)
+menos5Corner.Parent = menos5Btn
 
-local mais1Btn = Instance.new("TextButton")
-mais1Btn.Size = UDim2.new(0.25, -6, 0, 26)
-mais1Btn.Position = UDim2.new(0.50, 0, 0, 112)
-mais1Btn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
-mais1Btn.Text = "+1m"
-mais1Btn.TextColor3 = Color3.fromRGB(160, 225, 175)
-mais1Btn.Font = Enum.Font.GothamBold
-mais1Btn.TextSize = 11
-mais1Btn.Parent = radarFrame
-Instance.new("UICorner", mais1Btn).CornerRadius = UDim.new(0, 6)
+menos5Btn.MouseButton1Click:Connect(function()
+	tempoRestante = math.max(0, tempoRestante - 300)
+	timerLabel.Text = "⏱️ Próxima esfera: " .. formatarTempo(tempoRestante)
+end)
 
-local reset60Btn = Instance.new("TextButton")
-reset60Btn.Size = UDim2.new(0.25, -6, 0, 26)
-reset60Btn.Position = UDim2.new(0.75, -2, 0, 112)
-reset60Btn.BackgroundColor3 = Color3.fromRGB(52, 52, 64)
-reset60Btn.Text = "60m"
-reset60Btn.TextColor3 = Color3.fromRGB(255, 220, 0)
-reset60Btn.Font = Enum.Font.GothamBold
-reset60Btn.TextSize = 11
-reset60Btn.Parent = radarFrame
-Instance.new("UICorner", reset60Btn).CornerRadius = UDim.new(0, 6)
+local resetTimerBtn = Instance.new("TextButton")
+resetTimerBtn.Size = UDim2.new(0.30, -8, 0, 28)
+resetTimerBtn.Position = UDim2.new(0.70, 2, 0, 150)
+resetTimerBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
+resetTimerBtn.Text = "Reset"
+resetTimerBtn.TextColor3 = Color3.fromRGB(255, 220, 0)
+resetTimerBtn.Font = Enum.Font.GothamBold
+resetTimerBtn.TextSize = 12
+resetTimerBtn.Parent = frame
 
-local minInput = Instance.new("TextBox")
-minInput.Size = UDim2.new(1, -16, 0, 26)
-minInput.Position = UDim2.fromOffset(8, 144)
-minInput.BackgroundColor3 = Color3.fromRGB(36, 36, 44)
-minInput.Text = ""
-minInput.PlaceholderText = "Definir minutos manualmente (ex: 25)"
-minInput.PlaceholderColor3 = Color3.fromRGB(140, 140, 155)
-minInput.TextColor3 = Color3.fromRGB(255, 255, 255)
-minInput.Font = Enum.Font.Gotham
-minInput.TextSize = 11
-minInput.ClearTextOnFocus = false
-minInput.Parent = radarFrame
-Instance.new("UICorner", minInput).CornerRadius = UDim.new(0, 6)
+local resetCorner = Instance.new("UICorner")
+resetCorner.CornerRadius = UDim.new(0, 7)
+resetCorner.Parent = resetTimerBtn
 
-local listaBallsLabel = Instance.new("TextLabel")
-listaBallsLabel.Size = UDim2.new(1, -16, 0, 20)
-listaBallsLabel.Position = UDim2.fromOffset(8, 174)
-listaBallsLabel.BackgroundTransparency = 1
-listaBallsLabel.Text = "Esferas: nenhuma"
-listaBallsLabel.TextColor3 = Color3.fromRGB(185, 190, 205)
-listaBallsLabel.Font = Enum.Font.Gotham
-listaBallsLabel.TextSize = 11
-listaBallsLabel.TextXAlignment = Enum.TextXAlignment.Left
-listaBallsLabel.Parent = radarFrame
+resetTimerBtn.MouseButton1Click:Connect(function()
+	tempoRestante = CICLO_SEGUNDOS
+	timerLabel.Text = "⏱️ Próxima esfera: 60:00"
+	notificar("⏱️ Timer", "Timer de 1 hora resetado!", false)
+end)
 
--- Aba 2: Auto Boss
-local bossFrame = Instance.new("Frame")
-bossFrame.Size = UDim2.new(1, 0, 1, -60)
-bossFrame.Position = UDim2.fromOffset(0, 60)
-bossFrame.BackgroundTransparency = 1
-bossFrame.Visible = false
-bossFrame.Parent = frame
+local estadoMovLabel = Instance.new("TextLabel")
+estadoMovLabel.Size = UDim2.new(1, -16, 0, 20)
+estadoMovLabel.Position = UDim2.fromOffset(8, 186)
+estadoMovLabel.BackgroundTransparency = 1
+estadoMovLabel.Text = "Estado: aguardando esfera..."
+estadoMovLabel.TextColor3 = Color3.fromRGB(190, 190, 200)
+estadoMovLabel.Font = Enum.Font.Gotham
+estadoMovLabel.TextSize = 11
+estadoMovLabel.TextXAlignment = Enum.TextXAlignment.Left
+estadoMovLabel.Parent = frame
 
-local bossTituloLabel = Instance.new("TextLabel")
-bossTituloLabel.Size = UDim2.new(1, -16, 0, 18)
-bossTituloLabel.Position = UDim2.fromOffset(8, 0)
-bossTituloLabel.BackgroundTransparency = 1
-bossTituloLabel.Text = "Alvo do Chefe:"
-bossTituloLabel.TextColor3 = Color3.fromRGB(210, 150, 255)
-bossTituloLabel.Font = Enum.Font.GothamBold
-bossTituloLabel.TextSize = 12
-bossTituloLabel.TextXAlignment = Enum.TextXAlignment.Left
-bossTituloLabel.Parent = bossFrame
+toggleBtn.MouseButton1Click:Connect(function()
+	espAtivo = not espAtivo
+	if espAtivo then
+		toggleBtn.Text = "ESP: ON"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 140, 70)
+	else
+		toggleBtn.Text = "ESP: OFF"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
+		limparESP()
+	end
+end)
 
-local bossNameInput = Instance.new("TextBox")
-bossNameInput.Size = UDim2.new(1, -16, 0, 26)
-bossNameInput.Position = UDim2.fromOffset(8, 20)
-bossNameInput.BackgroundColor3 = Color3.fromRGB(36, 36, 44)
-bossNameInput.Text = nomeBossAlvo
-bossNameInput.PlaceholderText = "Ex: FriezaBoss"
-bossNameInput.PlaceholderColor3 = Color3.fromRGB(140, 140, 155)
-bossNameInput.TextColor3 = Color3.fromRGB(255, 255, 255)
-bossNameInput.Font = Enum.Font.GothamBold
-bossNameInput.TextSize = 12
-bossNameInput.ClearTextOnFocus = false
-bossNameInput.Parent = bossFrame
-Instance.new("UICorner", bossNameInput).CornerRadius = UDim.new(0, 6)
+local function atualizarTudo()
+	local encontrados = {}
 
-local autoFriezaBtn = Instance.new("TextButton")
-autoFriezaBtn.Size = UDim2.new(1, -16, 0, 32)
-autoFriezaBtn.Position = UDim2.fromOffset(8, 54)
-autoFriezaBtn.BackgroundColor3 = Color3.fromRGB(150, 45, 45)
-autoFriezaBtn.Text = "Auto FriezaBoss: OFF"
-autoFriezaBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-autoFriezaBtn.Font = Enum.Font.GothamBold
-autoFriezaBtn.TextSize = 12
-autoFriezaBtn.Parent = bossFrame
-Instance.new("UICorner", autoFriezaBtn).CornerRadius = UDim.new(0, 7)
+	local folder = Workspace:FindFirstChild("DragonBallVisuals")
+	if folder then
+		for _, nome in ipairs(NOMES) do
+			local obj = folder:FindFirstChild(nome, true)
+			if obj and (obj:IsA("BasePart") or obj:IsA("Model")) then
+				encontrados[nome] = obj
+			end
+		end
+	end
 
-local autoBigBangBtn = Instance.new("TextButton")
-autoBigBangBtn.Size = UDim2.new(1, -16, 0, 32)
-autoBigBangBtn.
+	for _, desc in ipairs(Workspace:GetDescendants()) do
+		if (desc:IsA("BasePart") or desc:IsA("Model")) and table.find(NOMES, desc.Name) then
+			if not encontrados[desc.Name] then
+				encontrados[desc.Name] = desc
+			end
+		end
+	end
+
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+
+	local contagem = 0
+	local menorDist = math.huge
+	local nomeMaisProxima = nil
+	objetoMaisProximoAtual = nil
+
+	for _, nome in ipairs(NOMES) do
+		local obj = encontrados[nome]
+		if obj then
+			contagem += 1
+			criarESP(obj, nome)
+
+			local posObj = obterPosicao(obj)
+			if posObj then
+				local posAntiga = ultimaPosicaoPorNome[nome]
+				if posAntiga and (posObj - posAntiga).Magnitude > 2 then
+					emMovimentoPorNome[nome] = true
+				else
+					emMovimentoPorNome[nome] = false
+				end
+				ultimaPosicaoPorNome[nome] = posObj
+			end
+
+			if root and posObj then
+				local dist = math.floor((root.Position - posObj).Magnitude)
+				if dist < menorDist then
+					menorDist = dist
+					nomeMaisProxima = nome
+					objetoMaisProximoAtual = obj
+				end
+
+				local gui = obj:FindFirstChild(ESP_BILLBOARD_NAME)
+				local label = gui and gui:FindFirstChild("TextoESP")
+				if label then
+					label.Text = string.format("🐉 %s [%dm]", nome, dist)
+				end
+			end
+		else
+			ultimaPosicaoPorNome[nome] = nil
+			emMovimentoPorNome[nome] = nil
+		end
+	end
+
+	statusLabel.Text = string.format("Detectadas: %d / 7", contagem)
+
+	if nomeMaisProxima and menorDist < math.huge then
+		maisProximaLabel.Text = string.format("Mais próxima: %s (%dm)", nomeMaisProxima, menorDist)
+		if emMovimentoPorNome[nomeMaisProxima] then
+			estadoMovLabel.Text = "Estado: em transição / movendo..."
+			estadoMovLabel.TextColor3 = Color3.fromRGB(255, 190, 70)
+		else
+			estadoMovLabel.Text = "Estado: fixa na ilha (pronta p/ TP)"
+			estadoMovLabel.TextColor3 = Color3.fromRGB(110, 235, 140)
+		end
+	else
+		maisProximaLabel.Text = "Mais próxima: nenhuma"
+		estadoMovLabel.Text = "Estado: nenhuma esfera no mapa"
+		estadoMovLabel.TextColor3 = Color3.fromRGB(190, 190, 200)
+	end
+
+	if contagem > ultimaContagem then
+		tempoRestante = CICLO_SEGUNDOS
+		notificar("🐉 Dragon Ball Radar", string.format("%d esfera(s) detectada(s)! Timer reiniciado.", contagem), true)
+	end
+	ultimaContagem = contagem
+end
+
+-- Loop dos timers (próxima esfera de 1h + tempo no servidor)
+task.spawn(function()
+	while true do
+		task.wait(1)
+		tempoNoServidor += 1
+		serverTimeLabel.Text = "🕒 Tempo no server: " .. formatarTempo(tempoNoServidor)
+
+		if tempoRestante > 0 then
+			tempoRestante -= 1
+			timerLabel.Text = "⏱️ Próxima esfera: " .. formatarTempo(tempoRestante)
+			if tempoRestante == 300 then
+				notificar("⏱️ Dragon Ball Radar", "Faltam 5 minutos para a próxima esfera!", true)
+			elseif tempoRestante == 60 then
+				notificar("⏱️ Dragon Ball Radar", "Falta 1 minuto para a próxima esfera!", true)
+			elseif tempoRestante == 0 then
+				notificar("🐉 Dragon Ball Radar", "1 hora completada! Fique atento ao mapa.", true)
+			end
+		else
+			timerLabel.Text = "⏱️ Próxima esfera: 00:00"
+		end
+	end
+end)
+
+atualizarTudo()
+
+task.spawn(function()
+	while task.wait(0.5) do
+		atualizarTudo()
+	end
+end)
