@@ -1,0 +1,62 @@
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+
+local FOLDER_NAME = "DragonBallVisuals"
+local ESP_HIGHLIGHT_NAME = "DragonBallESP"
+local ESP_BILLBOARD_NAME = "DragonBallLabel"
+
+local NOMES = {
+	"Ball1", "Ball2", "Ball3", "Ball4",
+	"Ball5", "Ball6", "Ball7"
+}
+
+local function criarESP(obj, nome)
+	if not obj:FindFirstChild(ESP_HIGHLIGHT_NAME) then
+		local highlight = Instance.new("Highlight")
+		highlight.Name = ESP_HIGHLIGHT_NAME
+		highlight.Adornee = obj
+		highlight.FillColor = Color3.fromRGB(255, 215, 0)
+		highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+		highlight.FillTransparency = 0.35
+		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		highlight.Parent = obj
+	end
+
+	if not obj:FindFirstChild(ESP_BILLBOARD_NAME) then
+		local gui = Instance.new("BillboardGui")
+		gui.Name = ESP_BILLBOARD_NAME
+		gui.Adornee = obj
+		gui.Size = UDim2.fromOffset(130, 35)
+		gui.StudsOffset = Vector3.new(0, 2.5, 0)
+		gui.AlwaysOnTop = true
+		gui.Parent = obj
+
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.fromScale(1, 1)
+		label.BackgroundTransparency = 1
+		label.Text = "🐉 " .. nome
+		label.TextColor3 = Color3.fromRGB(255, 220, 0)
+		label.TextStrokeTransparency = 0
+		label.TextScaled = true
+		label.Font = Enum.Font.GothamBold
+		label.Parent = gui
+	end
+end
+
+local function atualizar(folder)
+	for _, nome in ipairs(NOMES) do
+		local obj = folder:FindFirstChild(nome, true)
+		if obj and (obj:IsA("BasePart") or obj:IsA("Model")) then
+			criarESP(obj, nome)
+		end
+	end
+end
+
+local folder = Workspace:WaitForChild(FOLDER_NAME)
+atualizar(folder)
+
+task.spawn(function()
+	while task.wait(1) do
+		atualizar(folder)
+	end
+end)
